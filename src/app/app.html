@@ -1,0 +1,382 @@
+<div class="shell">
+  <header class="hero">
+    <div>
+      <p class="eyebrow">Panel do zarządzania lokalną instancją Ollamy</p>
+      <h1>Ollama C&C</h1>
+      <p class="lede">
+        Monitoruj stan serwera, uruchomione modele, bibliotekę modeli i wykonuj podstawowe
+        operacje CLI bez wychodzenia z przeglądarki.
+      </p>
+    </div>
+
+    <div class="hero-actions">
+      <button type="button" class="secondary" (click)="refreshAll()" [disabled]="loading()">
+        {{ loading() ? 'Odświeżanie…' : 'Odśwież dane' }}
+      </button>
+      <button
+        type="button"
+        class="primary"
+        (click)="startServer()"
+        [disabled]="serverActionPending()"
+      >
+        {{ serverActionPending() ? 'Uruchamianie…' : 'Uruchom `ollama serve`' }}
+      </button>
+    </div>
+  </header>
+
+  <section class="status-grid">
+    <article class="stat-card accent">
+      <span>Status API</span>
+      <strong>{{ serverStatusLabel() }}</strong>
+      <small>{{ overview()?.health?.host || defaultHost }}</small>
+    </article>
+    <article class="stat-card">
+      <span>Wersja</span>
+      <strong>{{ overview()?.version?.version || 'niedostępna' }}</strong>
+      <small>CLI + lokalne API</small>
+    </article>
+    <article class="stat-card">
+      <span>Modele lokalne</span>
+      <strong>{{ models().length }}</strong>
+      <small>Zainstalowane tagi</small>
+    </article>
+    <article class="stat-card">
+      <span>Modele uruchomione</span>
+      <strong>{{ running().length }}</strong>
+      <small>Aktywne procesy</small>
+    </article>
+  </section>
+
+  @if (errorMessage()) {
+    <section class="banner error">{{ errorMessage() }}</section>
+  }
+
+  @if (successMessage()) {
+    <section class="banner success">{{ successMessage() }}</section>
+  }
+
+  <section class="layout">
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Uruchomione modele</h2>
+        <p>Lista z `ollama ps`.</p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Procesor</th>
+              <th>Kontekst</th>
+              <th>Do kiedy</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (item of running(); track item.name) {
+              <tr>
+                <td>{{ item.name }}</td>
+                <td>{{ item.processor || 'n/d' }}</td>
+                <td>{{ item.details?.parameter_size || item.context_length || 'n/d' }}</td>
+                <td>{{ item.expires_at || item.until || 'n/d' }}</td>
+                <td class="actions">
+                  <button type="button" class="ghost" (click)="selectModel(item.name)">
+                    Szczegóły
+                  </button>
+                  <button
+                    type="button"
+                    class="danger"
+                    (click)="stopModel(item.name)"
+                    [disabled]="busyAction() === 'stop:' + item.name"
+                  >
+                    Zatrzymaj
+                  </button>
+                </td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="5" class="empty">Brak uruchomionych modeli.</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Biblioteka modeli</h2>
+        <p>Lista zainstalowanych modeli z `ollama list` / `/api/tags`.</p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Rozmiar</th>
+              <th>Modyfikacja</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (model of models(); track model.name) {
+              <tr [class.selected]="selectedModel() === model.name">
+                <td>{{ model.name }}</td>
+                <td>{{ model.size | number }} B</td>
+                <td>{{ model.modified_at || 'n/d' }}</td>
+                <td class="actions">
+                  <button type="button" class="ghost" (click)="selectModel(model.name)">
+                    Otwórz
+                  </button>
+                  <button type="button" class="ghost" (click)="fillPromptModel(model.name)">
+                    Użyj w prompt
+                  </button>
+                  <button
+                    type="button"
+                    class="danger"
+                    (click)="deleteModel(model.name)"
+                    [disabled]="busyAction() === 'delete:' + model.name"
+                  >
+                    Usuń
+                  </button>
+                </td>
+              </tr>
+            } @empty {
+              <tr>
+                <td colspan="4" class="empty">Brak modeli lokalnych.</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="workspace">
+    <div class="panel detail-panel">
+      <div class="panel-head">
+        <h2>Model i prompt</h2>
+        <p>Podgląd informacji z `show` i szybkie uruchamianie promptów.</p>
+      </div>
+
+      <div class="detail-meta">
+        <div>
+          <span>Wybrany model</span>
+          <strong>{{ selectedModel() || 'brak' }}</strong>
+        </div>
+        <div>
+          <span>Rodzina</span>
+          <strong>{{ selectedDetails()?.details?.['family'] || 'n/d' }}</strong>
+        </div>
+        <div>
+          <span>Parametry</span>
+          <strong>{{ selectedDetails()?.details?.['parameter_size'] || 'n/d' }}</strong>
+        </div>
+      </div>
+
+      <form class="stack" (ngSubmit)="runPrompt()">
+        <label>
+          <span>Model</span>
+          <input
+            type="text"
+            name="promptModel"
+            [(ngModel)]="promptForm.model"
+            placeholder="np. llama3.2:latest"
+          />
+        </label>
+
+        <label>
+          <span>Prompt</span>
+          <textarea
+            name="promptText"
+            [(ngModel)]="promptForm.prompt"
+            rows="6"
+            placeholder="Wpisz polecenie dla modelu"
+          ></textarea>
+        </label>
+
+        <div class="inline-fields">
+          <label>
+            <span>Format</span>
+            <input type="text" name="format" [(ngModel)]="promptForm.format" placeholder="json" />
+          </label>
+          <label>
+            <span>Keep alive</span>
+            <input
+              type="text"
+              name="keepAlive"
+              [(ngModel)]="promptForm.keepAlive"
+              placeholder="5m"
+            />
+          </label>
+        </div>
+
+        <label>
+          <span>System</span>
+          <textarea
+            name="system"
+            [(ngModel)]="promptForm.system"
+            rows="3"
+            placeholder="Opcjonalny system prompt"
+          ></textarea>
+        </label>
+
+        <div class="button-row">
+          <button type="submit" class="primary" [disabled]="busyAction() === 'prompt'">
+            {{ busyAction() === 'prompt' ? 'Uruchamianie…' : 'Uruchom prompt' }}
+          </button>
+          <button type="button" class="secondary" (click)="clearPromptOutput()">Wyczyść wynik</button>
+        </div>
+      </form>
+
+      <div class="output">
+        <div class="output-head">
+          <h3>Odpowiedź modelu</h3>
+        </div>
+        <pre>{{ promptOutput() || 'Brak odpowiedzi.' }}</pre>
+      </div>
+    </div>
+
+    <div class="panel detail-panel">
+      <div class="panel-head">
+        <h2>Szczegóły modelu</h2>
+        <p>Podstawowe informacje oraz warianty `show`.</p>
+      </div>
+
+      <div class="tabs">
+        @for (tab of detailTabs; track tab.key) {
+          <button
+            type="button"
+            [class.active]="activeDetailTab() === tab.key"
+            (click)="setActiveDetailTab(tab.key)"
+          >
+            {{ tab.label }}
+          </button>
+        }
+      </div>
+
+      <pre class="detail-content">{{ activeDetailContent() }}</pre>
+    </div>
+  </section>
+
+  <section class="actions-grid">
+    <article class="panel">
+      <div class="panel-head">
+        <h2>Pobieranie i publikacja</h2>
+        <p>Operacje `pull` i `push`.</p>
+      </div>
+
+      <form class="stack" (ngSubmit)="pullModel()">
+        <label>
+          <span>Pobierz model</span>
+          <input type="text" name="pullName" [(ngModel)]="pullForm.name" placeholder="model:tag" />
+        </label>
+        <button type="submit" class="primary" [disabled]="busyAction() === 'pull'">Pull</button>
+      </form>
+
+      <form class="stack" (ngSubmit)="pushModel()">
+        <label>
+          <span>Wypchnij model</span>
+          <input type="text" name="pushName" [(ngModel)]="pushForm.name" placeholder="model:tag" />
+        </label>
+        <button type="submit" class="secondary" [disabled]="busyAction() === 'push'">Push</button>
+      </form>
+    </article>
+
+    <article class="panel">
+      <div class="panel-head">
+        <h2>Kopiowanie i usuwanie</h2>
+        <p>Operacje `cp` i `rm`.</p>
+      </div>
+
+      <form class="stack" (ngSubmit)="copyModel()">
+        <label>
+          <span>Źródło</span>
+          <input type="text" name="copySource" [(ngModel)]="copyForm.source" placeholder="llama3.2:latest" />
+        </label>
+        <label>
+          <span>Nowa nazwa</span>
+          <input
+            type="text"
+            name="copyDestination"
+            [(ngModel)]="copyForm.destination"
+            placeholder="llama3.2:backup"
+          />
+        </label>
+        <button type="submit" class="secondary" [disabled]="busyAction() === 'copy'">Kopiuj</button>
+      </form>
+
+      <form class="stack" (ngSubmit)="deleteFromForm()">
+        <label>
+          <span>Usuń model</span>
+          <input
+            type="text"
+            name="deleteName"
+            [(ngModel)]="deleteForm.name"
+            placeholder="model:tag"
+          />
+        </label>
+        <button type="submit" class="danger" [disabled]="busyAction() === 'delete-form'">
+          Usuń
+        </button>
+      </form>
+    </article>
+
+    <article class="panel">
+      <div class="panel-head">
+        <h2>Tworzenie modelu</h2>
+        <p>`ollama create` przez Modelfile.</p>
+      </div>
+
+      <form class="stack" (ngSubmit)="createModel()">
+        <label>
+          <span>Nazwa</span>
+          <input type="text" name="createName" [(ngModel)]="createForm.name" placeholder="my-model" />
+        </label>
+        <label>
+          <span>Quantize</span>
+          <input
+            type="text"
+            name="createQuantize"
+            [(ngModel)]="createForm.quantize"
+            placeholder="q4_K_M"
+          />
+        </label>
+        <label>
+          <span>Modelfile</span>
+          <textarea
+            name="createModelfile"
+            [(ngModel)]="createForm.modelfile"
+            rows="8"
+            placeholder="FROM llama3.2&#10;SYSTEM You are concise."
+          ></textarea>
+        </label>
+        <button type="submit" class="primary" [disabled]="busyAction() === 'create'">Utwórz</button>
+      </form>
+    </article>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Log operacji</h2>
+      <p>Ostatnie akcje wykonywane z poziomu GUI.</p>
+    </div>
+
+    <div class="log-list">
+      @for (entry of commandLog(); track entry.id) {
+        <article class="log-entry">
+          <div class="log-top">
+            <strong>{{ entry.command }}</strong>
+            <span>{{ entry.at }}</span>
+          </div>
+          <p>{{ entry.ok ? 'OK' : 'Błąd' }}</p>
+          <pre>{{ entry.preview }}</pre>
+        </article>
+      } @empty {
+        <p class="empty">Brak historii operacji.</p>
+      }
+    </div>
+  </section>
+</div>
